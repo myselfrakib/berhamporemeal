@@ -1,0 +1,1057 @@
+<!--
+index.html
+Mobile-first single-file meal-subscription app (Demo-ready)
+
+PURPOSE:
+- Single-file (HTML + CSS + JS) mobile-first demo app for a monthly meal-delivery subscription (Lunch / Dinner / Both).
+- Implements Firebase v12 modular integration points (placeholders) and a full DEMO_MODE that runs locally without cloud keys.
+- Includes Customer, Admin and Driver views, demo DB (localStorage), subscription flow (simulated payments), admin scheduler (manual button), and simple address/pincode logic for Berhampore, Murshidabad.
+
+HOW TO USE:
+1. By default DEMO_MODE = true. Open the file in a browser and use the UI (no Firebase keys needed).
+2. To switch to real Firebase:
+   - Set `DEMO_MODE = false` near the top.
+   - Paste your firebaseConfig into the firebaseConfig placeholder.
+   - Deploy server Cloud Functions for payment/subscription creation and webhooks (see TODOs in code).
+   - Replace `createPaymentOrder()` to call your Cloud Function endpoint that creates Razorpay subscription/order, then verify webhook & update DB.
+3. Razorpay:
+   - This file includes comments where Razorpay checkout or server-side subscription creation belongs.
+   - Do payment creation & mandate handling on the server (Cloud Function). Use webhooks to update `/payments` and `/subscriptions`.
+4. Cloud Functions recommended:
+   - createSubscription(userId, plan, address) -> create Razorpay subscription, return providerRef
+   - webhook handler -> on payment/subscription events update Realtime DB
+   - daily scheduler (cron) -> create orders for active subscriptions
+
+IMPORTANT TODOs IN CODE:
+- TODO: Move sensitive logic (create subscription, webhooks, scheduler) to Cloud Functions.
+- TODO: Replace demo DB reads/writes with real Realtime Database calls (helper functions provided).
+
+FILES:
+- Single `index.html` only. No build tools required.
+
+-->
+
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Berhampore Meals — Demo</title>
+  <style>
+    :root{
+      --bg:#fff; --muted:#6b7280; --accent:#0ea5a6; --card:#f8fafc; --danger:#ef4444;
+      --radius:14px; font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#ffffff 0%, #f7f9fb 100%);}
+    .app{max-width:480px;margin:0 auto;height:100vh;display:flex;flex-direction:column;border-left:1px solid #eee;border-right:1px solid #eee;box-shadow:0 6px 18px rgba(11,22,40,0.02);}
+    header{padding:14px 16px;display:flex;align-items:center;gap:12px;background:#fff;position:sticky;top:0;z-index:5;border-bottom:1px solid #eee;}
+    .logo{width:44px;height:44px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#38bdf8);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:18px;}
+    .title{font-size:16px;font-weight:600}
+    main{flex:1;overflow:auto;padding:14px;}
+    footer{padding:10px;background:#fff;border-top:1px solid #eee;display:flex;gap:6px;}
+    .nav-btn{flex:1;padding:10px;border-radius:10px;background:#f1f5f9;border:1px solid #e6eef1;text-align:center;font-weight:600}
+    .card{background:var(--card);border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 1px 6px rgba(10,20,40,0.02)}
+    .muted{color:var(--muted);font-size:13px}
+    button.btn{background:var(--accent);border:none;color:#fff;padding:10px 12px;border-radius:10px;font-weight:600}
+    input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid #e6eef6;margin-top:6px}
+    .row{display:flex;gap:8px}
+    .col{flex:1}
+    .pill{padding:6px 10px;border-radius:999px;background:#eef6f6;border:1px solid #e0f0ef;font-weight:600;color:#064e4e;display:inline-block}
+    .small{font-size:13px}
+    .danger{color:var(--danger)}
+    .menu-item{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed rgba(0,0,0,0.03)}
+    label{font-weight:600;font-size:14px}
+    .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:80px;background:#111;color:#fff;padding:10px 14px;border-radius:8px;opacity:0.95}
+    .topbar-actions{margin-left:auto;display:flex;gap:6px;align-items:center}
+    .link-like{background:none;border:none;color:var(--accent);font-weight:700}
+    .switch{display:inline-flex;align-items:center;gap:8px}
+    @media (max-width:420px){ .app{border-left:none;border-right:none} }
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <header>
+      <div class="logo">BM</div>
+      <div>
+        <div class="title">Berhampore Meals</div>
+        <div class="muted small">Monthly Lunch & Dinner subscriptions</div>
+      </div>
+      <div class="topbar-actions">
+        <div id="modeBadge" class="pill small">DEMO</div>
+        <button id="logoutBtn" class="link-like" style="display:none">Logout</button>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- Auth / Onboard -->
+      <div id="authArea" class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div>
+            <div style="font-weight:700">Sign in / Sign up</div>
+            <div class="muted small">Phone (auto +91) or Email</div>
+          </div>
+          <div class="switch">
+            <label class="small muted">Demo</label>
+            <input id="demoToggle" type="checkbox" />
+          </div>
+        </div>
+
+        <div id="demoControls" style="margin-top:10px;">
+          <label>Quick demo login</label>
+          <div class="row" style="margin-top:6px;">
+            <button class="btn" data-demo="customer" onclick="demoQuick('customer')">Demo Customer</button>
+            <button class="btn" data-demo="driver" onclick="demoQuick('driver')">Demo Driver</button>
+            <button class="btn" data-demo="admin" onclick="demoQuick('admin')">Demo Admin</button>
+          </div>
+          <div class="muted small" style="margin-top:8px;">Use these to sign in quickly in DEMO_MODE.</div>
+        </div>
+
+        <hr style="margin:12px 0">
+
+        <label for="phoneInput">Phone (local)</label>
+        <input id="phoneInput" placeholder="9123456789" />
+
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <button id="sendOtpBtn" class="btn" onclick="startPhoneAuth()">Send OTP (demo: simulated)</button>
+          <button id="emailSignupBtn" class="btn" onclick="emailSignup()">Email SignUp</button>
+        </div>
+
+        <div style="margin-top:8px;">
+          <label for="otpInput">OTP</label>
+          <input id="otpInput" placeholder="123456" />
+          <button style="margin-top:6px;" onclick="confirmOtp()" class="btn">Confirm OTP</button>
+        </div>
+
+        <hr style="margin:12px 0">
+
+        <div>
+          <label for="emailInput">Email</label>
+          <input id="emailInput" placeholder="you@example.com" />
+          <label for="passwordInput" style="margin-top:8px">Password</label>
+          <input id="passwordInput" placeholder="password" type="password" />
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <button class="btn" onclick="emailSignup()">Create account</button>
+            <button class="btn" onclick="emailSignin()">Sign in</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main app area: hidden until logged in -->
+      <div id="appArea" style="display:none">
+        <!-- Home -->
+        <div id="homeView" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><div style="font-weight:700">Today's Menu</div><div class="muted small" id="todayDate"></div></div>
+            <div>
+              <button class="btn" onclick="openSubscribe()">Subscribe</button>
+            </div>
+          </div>
+
+          <div id="menuList" style="margin-top:10px"></div>
+        </div>
+
+        <!-- Subscribe -->
+        <div id="subscribeView" class="card" style="display:none">
+          <div style="font-weight:700">Subscribe</div>
+          <div class="muted small">Choose a plan and confirm address</div>
+
+          <div style="margin-top:10px">
+            <label>Plan</label>
+            <select id="planSelect">
+              <option value="lunch">Lunch — Monthly</option>
+              <option value="dinner">Dinner — Monthly</option>
+              <option value="both">Both — Monthly</option>
+            </select>
+
+            <label style="margin-top:8px">Start date</label>
+            <input id="startDate" type="date" />
+
+            <label style="margin-top:8px">Address</label>
+            <input id="addrLine1" placeholder="House / Street" />
+            <div class="row" style="margin-top:6px;">
+              <div class="col">
+                <input id="addrPincode" placeholder="Pincode" />
+              </div>
+              <div style="width:110px">
+                <button class="btn" onclick="validatePincode()">Validate</button>
+              </div>
+            </div>
+
+            <label style="margin-top:8px">Area name</label>
+            <input id="addrArea" placeholder="Area (e.g., Berhampore)" />
+            <label style="margin-top:8px">Lat,Lng (optional)</label>
+            <div class="row">
+              <input id="addrLat" placeholder="Lat" />
+              <input id="addrLng" placeholder="Lng" />
+            </div>
+
+            <div style="margin-top:8px;display:flex;gap:8px;">
+              <button class="btn" onclick="startCheckout()">Checkout (simulate)</button>
+              <button class="btn" onclick="closeSubscribe()">Cancel</button>
+            </div>
+            <div class="muted small" style="margin-top:8px">In production, clicking Checkout should call a Cloud Function (create subscription / payment) and open Razorpay/UPI flow.</div>
+          </div>
+        </div>
+
+        <!-- Orders / Schedule -->
+        <div id="ordersView" class="card" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><div style="font-weight:700">Orders & Schedule</div><div class="muted small">Upcoming deliveries</div></div>
+            <div><button class="btn" onclick="refreshOrders()">Refresh</button></div>
+          </div>
+          <div id="ordersList" style="margin-top:10px"></div>
+        </div>
+
+        <!-- Admin panel -->
+        <div id="adminView" class="card" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><div style="font-weight:700">Admin</div><div class="muted small">Menu, Subscriptions, Scheduler</div></div>
+            <div><button class="btn" onclick="seedDemoMenu()">Seed Menu (demo)</button></div>
+          </div>
+
+          <div style="margin-top:10px">
+            <label>Select date</label>
+            <input id="adminMenuDate" type="date" />
+            <label style="margin-top:8px">Add menu item</label>
+            <input id="adminItemName" placeholder="Rice & Curry" />
+            <div class="row" style="margin-top:8px">
+              <select id="adminItemType"><option value="lunch">Lunch</option><option value="dinner">Dinner</option></select>
+              <input id="adminItemPrice" placeholder="Price" />
+            </div>
+            <div style="margin-top:8px">
+              <button class="btn" onclick="addMenuItem()">Add Item</button>
+            </div>
+
+            <hr style="margin:12px 0">
+
+            <div style="display:flex;gap:8px;">
+              <button class="btn" onclick="runScheduler()">Run daily scheduler (create today's orders)</button>
+              <button class="btn" onclick="viewSubscriptions()">View subscriptions</button>
+            </div>
+
+            <div id="adminSubs" style="margin-top:10px"></div>
+            <div style="margin-top:12px">
+              <label>Assign driver to order (orderId)</label>
+              <input id="assignOrderId" placeholder="order_..." />
+              <input id="assignDriverId" placeholder="driver uid e.g., demo_driver" />
+              <div style="margin-top:6px"><button class="btn" onclick="assignDriver()">Assign</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Driver view -->
+        <div id="driverView" class="card" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><div style="font-weight:700">Driver App</div><div class="muted small">Today's assigned deliveries</div></div>
+            <div><button class="btn" onclick="refreshOrders()">Refresh</button></div>
+          </div>
+          <div id="driverOrders" style="margin-top:10px"></div>
+        </div>
+
+      </div>
+
+    </main>
+
+    <footer>
+      <div class="nav-btn" onclick="showView('home')">Home</div>
+      <div class="nav-btn" onclick="showView('subscribe')">Subscribe</div>
+      <div class="nav-btn" onclick="showView('orders')">Orders</div>
+      <div class="nav-btn" onclick="showView('admin')">Admin</div>
+      <div class="nav-btn" onclick="showView('driver')">Driver</div>
+    </footer>
+  </div>
+
+  <div id="toast" style="display:none" class="toast"></div>
+
+  <script type="module">
+  /******************************************************************
+   * Configuration & Demo toggle
+   ******************************************************************/
+  const DEMO_MODE_DEFAULT = true;
+  // Set DEMO_MODE = false to attempt connecting to Firebase.
+  let DEMO_MODE = DEMO_MODE_DEFAULT;
+
+  document.getElementById('demoToggle').checked = DEMO_MODE;
+  document.getElementById('demoToggle').addEventListener('change', (e) => {
+    DEMO_MODE = e.target.checked;
+    updateModeBadge();
+    showToast('Demo mode ' + (DEMO_MODE ? 'enabled' : 'disabled') + '. Refresh to fully switch.');
+  });
+
+  function updateModeBadge(){
+    const b = document.getElementById('modeBadge');
+    b.textContent = DEMO_MODE ? 'DEMO' : 'LIVE';
+    b.style.background = DEMO_MODE ? '' : '#d1fae5';
+    b.style.color = DEMO_MODE ? '#064e4e' : '#065f46';
+  }
+  updateModeBadge();
+
+  /******************************************************************
+   * Firebase imports (v12 modular) — required when DEMO_MODE = false
+   * Keep these imports static (ES module top-level imports).
+   ******************************************************************/
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.3.0/firebase-app.js";
+  import { getAuth, onAuthStateChanged, signInWithPhoneNumber, RecaptchaVerifier, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/12.3.0/firebase-auth.js";
+  import { getDatabase, ref as dbref, set as dbset, get as dbget, push as dbpush, child as dbchild, onValue as dbOnValue, query as dbquery, orderByChild, equalTo } from "https://www.gstatic.com/firebasejs/12.3.0/firebase-database.js";
+
+  /******************************************************************
+   * Firebase config placeholder
+   *
+   * TODO: Replace with your Firebase project config when DEMO_MODE=false
+   ******************************************************************/
+  const firebaseConfig = {
+    // TODO: paste firebase config here when using real Firebase.
+    // apiKey: "...",
+    // authDomain: "...",
+    // databaseURL: "https://your-db.firebaseio.com",
+    // projectId: "...",
+  };
+
+  let fbApp, fbAuth, fbDb;
+  if(!DEMO_MODE){
+    try {
+      fbApp = initializeApp(firebaseConfig);
+      fbAuth = getAuth(fbApp);
+      fbDb = getDatabase(fbApp);
+      console.log('Firebase initialized');
+    } catch(e){
+      console.warn('Firebase init failed (are keys present?):', e);
+    }
+  }
+
+  /******************************************************************
+   * Demo DB (localStorage) implementation
+   * - When DEMO_MODE === true, reads/writes use localStorage 'demo_db'
+   * - Structure mirrors Realtime Database nodes described earlier
+   ******************************************************************/
+  const DEMO_DB_KEY = 'bm_demo_db_v1';
+
+  function loadDemoDB(){
+    const raw = localStorage.getItem(DEMO_DB_KEY);
+    if(!raw) {
+      const seed = {
+        users: {},
+        menus: {},
+        subscriptions: {},
+        orders: {},
+        drivers: {},
+        payments: {},
+      };
+      localStorage.setItem(DEMO_DB_KEY, JSON.stringify(seed));
+      return seed;
+    }
+    return JSON.parse(raw);
+  }
+
+  function saveDemoDB(db){
+    localStorage.setItem(DEMO_DB_KEY, JSON.stringify(db));
+  }
+
+  function demoPush(node, value){
+    const db = loadDemoDB();
+    const id = (node + '_' + Math.random().toString(36).slice(2,10));
+    if(!db[node]) db[node] = {};
+    db[node][id] = value;
+    saveDemoDB(db);
+    return id;
+  }
+
+  function demoSet(path, value){
+    // path like "users/demo_user"
+    const db = loadDemoDB();
+    const parts = path.split('/').filter(Boolean);
+    let cur = db;
+    for(let i=0;i<parts.length-1;i++){
+      const p = parts[i];
+      if(!cur[p]) cur[p] = {};
+      cur = cur[p];
+    }
+    cur[parts[parts.length-1]] = value;
+    saveDemoDB(db);
+  }
+
+  function demoGet(path){
+    const db = loadDemoDB();
+    const parts = path.split('/').filter(Boolean);
+    let cur = db;
+    for(const p of parts){
+      if(!cur) return null;
+      cur = cur[p];
+    }
+    return cur === undefined ? null : cur;
+  }
+
+  function demoQuery(node, predicateFn){
+    const db = loadDemoDB();
+    const coll = db[node] || {};
+    const res = {};
+    for(const id in coll){
+      if(predicateFn(coll[id], id)) res[id] = coll[id];
+    }
+    return res;
+  }
+
+  /******************************************************************
+   * Helper DB functions (abstract between DEMO and Firebase)
+   ******************************************************************/
+  async function dbPushNode(node, value){
+    if(DEMO_MODE) {
+      const id = demoPush(node, value);
+      return { key: id };
+    } else {
+      const p = dbref(fbDb, node);
+      const newRef = dbpush(p);
+      await dbset(newRef, value);
+      return { key: newRef.key };
+    }
+  }
+
+  async function dbSetPath(path, value){
+    if(DEMO_MODE){
+      demoSet(path, value);
+    } else {
+      await dbset(dbref(fbDb, path), value);
+    }
+  }
+
+  async function dbGetPath(path){
+    if(DEMO_MODE){
+      return demoGet(path);
+    } else {
+      const snap = await dbget(dbref(fbDb, path));
+      return snap.exists() ? snap.val() : null;
+    }
+  }
+
+  async function dbGetNode(node){
+    if(DEMO_MODE){
+      const db = loadDemoDB();
+      return db[node] || {};
+    } else {
+      const snap = await dbget(dbref(fbDb, node));
+      return snap.exists() ? snap.val() : {};
+    }
+  }
+
+  /******************************************************************
+   * Pincodes list for Berhampore, Murshidabad (editable)
+   ******************************************************************/
+  const pincodesBerhampore = ['742101','742102','742121','742123','742124']; // add more as needed
+
+  function isPincodeServiceable(pin){
+    return pincodesBerhampore.includes(String(pin).trim());
+  }
+
+  /******************************************************************
+   * Simple Toast
+   ******************************************************************/
+  let toastTimer = null;
+  function showToast(msg, timeout=2500){
+    const t = document.getElementById('toast');
+    t.style.display = 'block';
+    t.textContent = msg;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(()=> t.style.display = 'none', timeout);
+  }
+
+  /******************************************************************
+   * Authentication (Demo & Firebase placeholders)
+   ******************************************************************/
+  let currentUser = null; // { uid, name, phone, email, role }
+  const logoutBtn = document.getElementById('logoutBtn');
+
+  logoutBtn.addEventListener('click', async () => {
+    if(!DEMO_MODE && fbAuth) await signOut(fbAuth);
+    currentUser = null;
+    onAuthChanged(null);
+    showToast('Logged out');
+  });
+
+  async function demoQuick(role){
+    if(!DEMO_MODE){
+      showToast('Demo quick only available in DEMO_MODE');
+      return;
+    }
+    const uid = 'demo_' + role;
+    const user = {
+      uid,
+      name: role === 'customer' ? 'Demo Customer' : role === 'driver' ? 'Demo Driver' : 'Demo Admin',
+      phone: '+919999999999',
+      email: role+'@demo.local',
+      role
+    };
+    // ensure in demo DB users
+    await dbSetPath(`users/${uid}`, { name: user.name, phone: user.phone, email: user.email, role: user.role, createdAt: Date.now() });
+    currentUser = user;
+    onAuthChanged(user);
+    showToast('Logged in as ' + user.name);
+  }
+
+  // Phone auth demo flow: normalize phone, simulate OTP send/confirm
+  function normalizePhone(raw){
+    let digits = (raw || '').replace(/\D/g,'');
+    if(digits.length === 10) return '+91' + digits;
+    if(digits.length === 12 && digits.startsWith('91')) return '+' + digits;
+    if(raw.startsWith('+')) return raw;
+    return raw;
+  }
+
+  async function startPhoneAuth(){
+    const raw = document.getElementById('phoneInput').value.trim();
+    if(!raw){ showToast('Enter phone'); return; }
+    const phone = normalizePhone(raw);
+    // In DEMO_MODE, we simulate OTP send
+    if(DEMO_MODE){
+      showToast('OTP sent (simulated) to ' + phone);
+      // store a temp on window
+      window._demo_otp = { phone, code: '123456' };
+      return;
+    }
+    // Production path: TODO integrate Firebase phone auth with reCAPTCHA and signInWithPhoneNumber
+    showToast('Not implemented: real phone auth (set DEMO_MODE=false and configure Firebase)');
+  }
+
+  async function confirmOtp(){
+    if(DEMO_MODE){
+      const otp = document.getElementById('otpInput').value.trim();
+      if(!window._demo_otp){ showToast('Request OTP first'); return;}
+      if(otp !== window._demo_otp.code){
+        showToast('Wrong OTP (demo code: 123456)');
+        return;
+      }
+      // create or fetch demo user
+      const uid = 'demo_customer_' + Math.random().toString(36).slice(2,8);
+      const user = { uid, name: 'Customer ' + uid.slice(-4), phone: window._demo_otp.phone, email: '', role: 'customer' };
+      await dbSetPath(`users/${uid}`, { name: user.name, phone: user.phone, email: user.email, role: user.role, createdAt: Date.now() });
+      currentUser = user;
+      onAuthChanged(user);
+      showToast('Phone auth success (demo): ' + user.name);
+      return;
+    }
+    showToast('Confirm OTP only implemented in DEMO_MODE for this demo file.');
+  }
+
+  // Email signup/signin (DEMO)
+  async function emailSignup(){
+    if(DEMO_MODE){
+      const email = document.getElementById('emailInput').value.trim();
+      const pass = document.getElementById('passwordInput').value.trim();
+      if(!email || !pass){ showToast('Enter email & password'); return; }
+      const uid = 'demo_email_' + Math.random().toString(36).slice(2,8);
+      const user = { uid, name: email.split('@')[0], phone: '', email, role: 'customer' };
+      await dbSetPath(`users/${uid}`, { name: user.name, phone: user.phone, email: user.email, role: user.role, createdAt: Date.now() });
+      currentUser = user;
+      onAuthChanged(user);
+      showToast('Demo account created: ' + email);
+      return;
+    }
+    // real path using Firebase Auth (createUserWithEmailAndPassword)
+    if(fbAuth){
+      try {
+        const em = document.getElementById('emailInput').value.trim();
+        const pw = document.getElementById('passwordInput').value.trim();
+        const cred = await createUserWithEmailAndPassword(fbAuth, em, pw);
+        showToast('Signup success: ' + cred.user.uid);
+      } catch(e){ showToast('Error: ' + e.message) }
+    } else showToast('Configure Firebase to use real email signup.');
+  }
+
+  async function emailSignin(){
+    if(DEMO_MODE){
+      const email = document.getElementById('emailInput').value.trim();
+      if(!email){ showToast('Enter email (demo)'); return; }
+      // try find user by email in demo db
+      const db = loadDemoDB();
+      const users = db.users || {};
+      for(const uid in users){
+        if(users[uid].email === email){
+          currentUser = { uid, name: users[uid].name, email: users[uid].email, phone: users[uid].phone, role: users[uid].role };
+          onAuthChanged(currentUser);
+          showToast('Signed in as ' + currentUser.name);
+          return;
+        }
+      }
+      showToast('No demo user found with that email. Use Create account first.');
+      return;
+    }
+
+    if(fbAuth){
+      try {
+        const em = document.getElementById('emailInput').value.trim();
+        const pw = document.getElementById('passwordInput').value.trim();
+        const cred = await signInWithEmailAndPassword(fbAuth, em, pw);
+        showToast('Signed in: ' + cred.user.uid);
+      } catch(e){ showToast('Error: ' + e.message) }
+    } else showToast('Configure Firebase to use real email signin.');
+  }
+
+  // Observe Firebase auth state (production path)
+  if(!DEMO_MODE && fbAuth){
+    onAuthStateChanged(fbAuth, async (user) => {
+      if(user) {
+        // fetch user's profile from DB
+        const profile = await dbGetPath(`users/${user.uid}`);
+        currentUser = { uid: user.uid, name: profile?.name || '', phone: profile?.phone || '', email: profile?.email || '', role: profile?.role || 'customer' };
+        onAuthChanged(currentUser);
+      } else {
+        currentUser = null;
+        onAuthChanged(null);
+      }
+    });
+  }
+
+  function onAuthChanged(user){
+    currentUser = user;
+    const authArea = document.getElementById('authArea');
+    const appArea = document.getElementById('appArea');
+    const logoutBtn = document.getElementById('logoutBtn');
+    if(user){
+      authArea.style.display = 'none';
+      appArea.style.display = 'block';
+      logoutBtn.style.display = 'inline';
+      renderAll();
+    } else {
+      authArea.style.display = 'block';
+      appArea.style.display = 'none';
+      logoutBtn.style.display = 'none';
+    }
+    updateModeBadge();
+  }
+
+  /******************************************************************
+   * UI helpers: show/hide Views
+   ******************************************************************/
+  function showView(view){
+    const mapping = {
+      home: 'homeView',
+      subscribe: 'subscribeView',
+      orders: 'ordersView',
+      admin: 'adminView',
+      driver: 'driverView'
+    };
+    for(const id of Object.values(mapping)){
+      document.getElementById(id).style.display = 'none';
+    }
+    const toShow = mapping[view];
+    if(toShow) document.getElementById(toShow).style.display = 'block';
+    if(view === 'home') renderMenuForToday();
+    if(view === 'orders') renderOrders();
+    if(view === 'admin') renderAdmin();
+    if(view === 'driver') renderDriverOrders();
+  }
+
+  function openSubscribe(){
+    document.getElementById('subscribeView').style.display = 'block';
+    document.getElementById('subscribeView').scrollIntoView({behavior:'smooth'});
+    document.getElementById('startDate').value = (new Date()).toISOString().slice(0,10);
+  }
+  function closeSubscribe(){
+    document.getElementById('subscribeView').style.display = 'none';
+  }
+
+  /******************************************************************
+   * Menu handling (per date)
+   ******************************************************************/
+  function todayISO(){
+    return (new Date()).toISOString().slice(0,10);
+  }
+
+  async function addMenuItem(){
+    const date = document.getElementById('adminMenuDate').value || todayISO();
+    const name = document.getElementById('adminItemName').value.trim();
+    const type = document.getElementById('adminItemType').value;
+    const price = parseFloat(document.getElementById('adminItemPrice').value) || 0;
+    if(!name){ showToast('Enter item name'); return; }
+    const node = `menus/${date}/items`;
+    // In demo DB, store under menus/{date}/items/{id}
+    const items = await dbGetPath(`menus/${date}/items`) || {};
+    const id = 'item_' + Math.random().toString(36).slice(2,8);
+    items[id] = { name, type, price, veg: true };
+    await dbSetPath(`menus/${date}/items`, items);
+    showToast('Menu updated for ' + date);
+    renderMenuForDate(date);
+  }
+
+  async function renderMenuForToday(){
+    renderMenuForDate(todayISO());
+  }
+
+  async function renderMenuForDate(date){
+    document.getElementById('todayDate').textContent = date;
+    const items = await dbGetPath(`menus/${date}/items`) || {};
+    const container = document.getElementById('menuList');
+    container.innerHTML = '';
+    if(Object.keys(items).length === 0){
+      container.innerHTML = '<div class="muted">No menu set for today.</div>';
+      return;
+    }
+    for(const id in items){
+      const it = items[id];
+      const d = document.createElement('div');
+      d.className = 'menu-item';
+      d.innerHTML = `<div><strong>${it.name}</strong><div class="muted small">${it.type} • ${it.veg ? 'Veg' : 'Non-veg'}</div></div><div style="text-align:right"><div style="font-weight:800">₹${it.price}</div></div>`;
+      container.appendChild(d);
+    }
+  }
+
+  async function seedDemoMenu(){
+    // Seed a simple menu for today.
+    const date = todayISO();
+    const sample = {
+      item1: { name:'Rice & Dal', type:'lunch', price:50, veg:true },
+      item2: { name:'Aloo Kofta', type:'dinner', price:70, veg:true },
+      item3: { name:'Chicken Curry', type:'dinner', price:95, veg:false }
+    };
+    await dbSetPath(`menus/${date}/items`, sample);
+    showToast('Seeded menu for ' + date);
+    renderMenuForDate(date);
+  }
+
+  /******************************************************************
+   * Subscription & Payment flow (Demo)
+   *
+   * TODO (production):
+   *  - createPaymentOrder() should call a Cloud Function (HTTPS) that:
+   *      - creates a Razorpay Plan / Subscription for the user
+   *      - returns subscription/provider reference
+   *  - On successful payment, webhook should update /payments and /subscriptions
+   ******************************************************************/
+  async function startCheckout(){
+    if(!currentUser){ showToast('Please sign in first'); return; }
+    const plan = document.getElementById('planSelect').value;
+    const startDate = document.getElementById('startDate').value || todayISO();
+    const line1 = document.getElementById('addrLine1').value.trim();
+    const pincode = document.getElementById('addrPincode').value.trim();
+    const area = document.getElementById('addrArea').value.trim();
+    const lat = document.getElementById('addrLat').value.trim();
+    const lng = document.getElementById('addrLng').value.trim();
+
+    if(!line1 || !pincode || !area){ showToast('Complete address details'); return; }
+    if(!isPincodeServiceable(pincode)){ showToast('Pincode not serviceable for Berhampore'); return; }
+
+    // Save address under user in DB
+    const addressId = 'addr_' + Math.random().toString(36).slice(2,8);
+    const addrObj = { line1, pincode, areaName: area, lat: lat || '', lng: lng || '' };
+    await dbSetPath(`users/${currentUser.uid}/addresses/${addressId}`, addrObj);
+
+    // Simulate payment & create subscription (Demo)
+    const subscription = {
+      userId: currentUser.uid,
+      plan,
+      startDate,
+      nextBillingDate: startDate,
+      status: 'active',
+      paymentMethod: { provider: DEMO_MODE ? 'demo' : 'razorpay', providerRef: DEMO_MODE ? 'demo_ref' : '' },
+      pricePerMonth: plan === 'both' ? 3000 : 1500,
+      deliveryAddressId: addressId,
+      createdAt: Date.now()
+    };
+
+    if(DEMO_MODE){
+      // demo: push payment & subscription
+      const payId = demoPush('payments', { userId: currentUser.uid, amount: subscription.pricePerMonth, provider: 'demo', status:'success', date: Date.now() });
+      const subId = demoPush('subscriptions', subscription);
+      showToast('Subscription created (demo). ID: ' + subId);
+      renderAll();
+      closeSubscribe();
+      return;
+    }
+
+    // Production: call Cloud Function to create Razorpay subscription
+    showToast('Production mode: replace createPaymentOrder with server-side call to create subscription.');
+  }
+
+  /******************************************************************
+   * Scheduler (Admin) — Manual run in this static demo
+   * - Iterates active subscriptions and creates orders for today.
+   * TODO: Move to Cloud Function with cron schedule in production.
+   ******************************************************************/
+  async function runScheduler(){
+    const subs = await dbGetNode('subscriptions');
+    const today = todayISO();
+    const updates = [];
+    for(const id in subs){
+      const s = subs[id];
+      if(s && s.status === 'active'){
+        // determine whether to create lunch/dinner or both
+        if(s.plan === 'lunch' || s.plan === 'both'){
+          const order = {
+            userId: s.userId,
+            subscriptionId: id,
+            date: today,
+            type: 'lunch',
+            status: 'scheduled',
+            addressId: s.deliveryAddressId || '',
+            createdAt: Date.now()
+          };
+          demoPush('orders', order);
+        }
+        if(s.plan === 'dinner' || s.plan === 'both'){
+          const order = {
+            userId: s.userId,
+            subscriptionId: id,
+            date: today,
+            type: 'dinner',
+            status: 'scheduled',
+            addressId: s.deliveryAddressId || '',
+            createdAt: Date.now()
+          };
+          demoPush('orders', order);
+        }
+        updates.push(id);
+      }
+    }
+    showToast('Scheduler run complete. Orders created for ' + today + ' (' + updates.length + ' subscriptions).');
+    renderAll();
+  }
+
+  async function viewSubscriptions(){
+    const subs = await dbGetNode('subscriptions');
+    const container = document.getElementById('adminSubs');
+    container.innerHTML = '<div class="muted small">Loading subscriptions...</div>';
+    let html = '';
+    for(const id in subs){
+      const s = subs[id];
+      html += `<div style="padding:8px;border-bottom:1px solid #eee"><strong>${id}</strong> • ${s.plan} • ${s.status} • user:${s.userId}</div>`;
+    }
+    container.innerHTML = html || '<div class="muted">No subscriptions</div>';
+  }
+
+  /******************************************************************
+   * Orders rendering & driver actions
+   ******************************************************************/
+  async function renderOrders(){
+    const orders = await dbGetNode('orders');
+    const container = document.getElementById('ordersList');
+    container.innerHTML = '';
+    const rows = [];
+    for(const id in orders){
+      rows.push({ id, ...orders[id] });
+    }
+    rows.sort((a,b) => (a.date + a.type).localeCompare(b.date + b.type));
+    if(rows.length === 0){ container.innerHTML = '<div class="muted">No orders scheduled.</div>'; return; }
+    for(const o of rows){
+      const div = document.createElement('div');
+      div.className = 'menu-item';
+      div.innerHTML = `<div><strong>${o.type.toUpperCase()} • ${o.date}</strong><div class="muted small">Order: ${o.id || ''} • User: ${o.userId || ''}</div></div>
+                       <div style="text-align:right">
+                         <div class="muted small">Status: ${o.status}</div>
+                         <div style="margin-top:6px"><button class="btn" onclick="tryAssignAndOpen('${o.id}')">Assign/Open</button></div>
+                       </div>`;
+      container.appendChild(div);
+    }
+  }
+
+  function tryAssignAndOpen(orderId){
+    const dId = prompt('Enter driver id to assign (e.g., demo_driver):');
+    if(!dId) return;
+    assignDriverToOrder(orderId,dId);
+  }
+
+  async function assignDriverToOrder(orderId, driverId){
+    const order = await dbGetPath(`orders/${orderId}`);
+    if(!order){ showToast('Order not found'); return; }
+    order.driverId = driverId;
+    await dbSetPath(`orders/${orderId}`, order);
+    showToast('Assigned driver ' + driverId + ' to ' + orderId);
+    renderAll();
+  }
+
+  async function refreshOrders(){
+    renderAll();
+    showToast('Refreshed');
+  }
+
+  async function renderDriverOrders(){
+    const container = document.getElementById('driverOrders');
+    container.innerHTML = '';
+    if(!currentUser){ container.innerHTML = '<div class="muted">Sign in as driver to view orders.</div>'; return; }
+    const orders = await dbGetNode('orders');
+    const rows = [];
+    const today = todayISO();
+    for(const id in orders){
+      const o = orders[id];
+      if(o.driverId === currentUser.uid && o.date === today){
+        rows.push({ id, ...o });
+      }
+    }
+    if(rows.length === 0){ container.innerHTML = '<div class="muted">No orders assigned for today.</div>'; return; }
+    for(const o of rows){
+      const div = document.createElement('div');
+      div.className = 'menu-item';
+      div.innerHTML = `<div><strong>${o.type.toUpperCase()}</strong><div class="muted small">${o.addressId || ''}</div></div>
+        <div style="text-align:right">
+          <div class="muted small">${o.status}</div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+            <button class="btn" onclick="updateOrderStatus('${o.id}','out_for_delivery')">Out</button>
+            <button class="btn" onclick="updateOrderStatus('${o.id}','delivered')">Delivered</button>
+            <button class="btn" onclick="updateOrderStatus('${o.id}','failed')">Failed</button>
+          </div>
+        </div>`;
+      container.appendChild(div);
+    }
+  }
+
+  async function updateOrderStatus(orderId, status){
+    const o = await dbGetPath(`orders/${orderId}`);
+    if(!o){ showToast('Order not found'); return; }
+    o.status = status;
+    o.updatedAt = Date.now();
+    await dbSetPath(`orders/${orderId}`, o);
+    showToast('Order ' + orderId + ' marked ' + status);
+    renderAll();
+  }
+
+  /******************************************************************
+   * Admin assignments (from UI)
+   ******************************************************************/
+  async function assignDriver(){
+    const orderId = document.getElementById('assignOrderId').value.trim();
+    const driverId = document.getElementById('assignDriverId').value.trim();
+    if(!orderId || !driverId){ showToast('Provide both orderId & driverId'); return; }
+    await assignDriverToOrder(orderId, driverId);
+  }
+
+  /******************************************************************
+   * Misc UI rendering and state
+   ******************************************************************/
+  async function renderAll(){
+    renderMenuForToday();
+    renderOrders();
+    renderAdmin();
+    renderDriverOrders();
+    // show/hide admin/driver sections based on current user role
+    const adminView = document.getElementById('adminView');
+    const driverView = document.getElementById('driverView');
+    if(currentUser && (currentUser.role === 'admin' || currentUser.uid?.startsWith('demo_admin'))){
+      adminView.style.display = 'block';
+    } else {
+      adminView.style.display = 'none';
+    }
+    if(currentUser && (currentUser.role === 'driver' || currentUser.uid?.startsWith('demo_driver'))){
+      driverView.style.display = 'block';
+    } else {
+      driverView.style.display = 'none';
+    }
+
+    // show logout button if logged in
+    document.getElementById('logoutBtn').style.display = currentUser ? 'inline' : 'none';
+  }
+
+  async function renderAdmin(){
+    // Show some stats or subscriptions
+    const subs = await dbGetNode('subscriptions');
+    let count = 0;
+    for(const k in subs) if(subs[k]) count++;
+    const adminSubs = document.getElementById('adminSubs');
+    adminSubs.innerHTML = `<div class="muted small">Total subscriptions: ${count}</div>`;
+  }
+
+  /******************************************************************
+   * Utilities & bootstrap demo data
+   ******************************************************************/
+  async function bootstrapDemo(){
+    if(!DEMO_MODE) return;
+    const db = loadDemoDB();
+    // seed admin & driver accounts if missing
+    if(!db.users || Object.keys(db.users).length === 0){
+      const adminId = 'demo_admin';
+      const driverId = 'demo_driver';
+      const custId = 'demo_customer';
+      db.users = db.users || {};
+      db.users[adminId] = { name:'Demo Admin', phone:'+919999000001', email:'admin@demo.local', role:'admin', createdAt: Date.now() };
+      db.users[driverId] = { name:'Demo Driver', phone:'+919999000002', email:'driver@demo.local', role:'driver', createdAt: Date.now() };
+      db.users[custId] = { name:'Demo Customer', phone:'+919999000003', email:'customer@demo.local', role:'customer', createdAt: Date.now() };
+      db.drivers = db.drivers || {};
+      db.drivers[driverId] = { name:'Demo Driver', phone:'+919999000002', vehicle:'Bike' };
+      // sample subscription
+      db.subscriptions = db.subscriptions || {};
+      const sid = 'demo_sub_1';
+      db.subscriptions[sid] = { userId:custId, plan:'lunch', startDate:todayISO(), nextBillingDate:todayISO(), status:'active', pricePerMonth:1500, deliveryAddressId:'addr_demo' };
+      // address
+      db.users[custId].addresses = { addr_demo: { line1:'Demo Lane 1', pincode:'742101', areaName:'Berhampore' } };
+      // menu
+      db.menus = db.menus || {};
+      db.menus[todayISO()] = { items: { m1:{name:'Rice & Dal', type:'lunch', price:50, veg:true}, m2:{name:'Veg Curry', type:'dinner', price:70, veg:true} } };
+      saveDemoDB(db);
+    }
+  }
+
+  // validate pincode button
+  function validatePincode(){
+    const pin = document.getElementById('addrPincode').value.trim();
+    if(isPincodeServiceable(pin)) showToast('Pincode valid for Berhampore service area');
+    else showToast('Pincode not in service area (edit list in code)');
+  }
+
+  // initial bootstrap
+  (async function init(){
+    document.getElementById('demoToggle').checked = DEMO_MODE;
+    updateModeBadge();
+    await bootstrapDemo();
+    // by default show home
+    showView('home');
+    // show auth if not logged in
+    onAuthChanged(null);
+  })();
+
+  /******************************************************************
+   * Sample Realtime Database Rules (commented)
+   *
+   * // Use these in your Firebase console as a starting point.
+   * {
+   *   "rules": {
+   *     "users": {
+   *       "$uid": {
+   *         ".read": "auth != null && auth.uid == $uid || root.child('admins').child(auth.uid).val() === true",
+   *         ".write": "auth != null && auth.uid == $uid"
+   *       }
+   *     },
+   *     "menus": {
+   *       ".read": true,
+   *       ".write": "root.child('admins').child(auth.uid).val() === true"
+   *     },
+   *     "subscriptions": {
+   *       "$subId": {
+   *         ".read": "auth != null && (data.child('userId').val() === auth.uid || root.child('admins').child(auth.uid).val() === true)",
+   *         ".write": "root.child('admins').child(auth.uid).val() === true || newData.child('userId').val() === auth.uid"
+   *       }
+   *     },
+   *     "orders": {
+   *       ".read": "auth != null && (data.child('userId').val() === auth.uid || root.child('drivers').child(auth.uid).exists() || root.child('admins').child(auth.uid).val() === true)",
+   *       ".write": "root.child('admins').child(auth.uid).val() === true"
+   *     }
+   *   }
+   * }
+   *
+   ******************************************************************/
+
+  /******************************************************************
+   * Production: Example server-side snippets (for Cloud Functions)
+   *
+   * // 1) createSubscription (HTTPS)
+   * // Node.js pseudo:
+   * /*
+   * exports.createSubscription = functions.https.onCall(async (data, context) => {
+   *   const { userId, plan, address } = data;
+   *   // create a Razorpay plan/subscription via Razorpay API
+   *   const razorpaySub = await razorpay.subscriptions.create({ ... });
+   *   // store subscription in Realtime DB: /subscriptions/{id} = { userId, plan, providerRef: razorpaySub.id, status:'active' }
+   *   // return subscription id to client
+   * });
+   * */
+   *
+   * // 2) webhook handler to receive Razorpay events and update /payments and /subscriptions
+   *
+   * // 3) daily scheduler (Cloud Scheduler + Cloud Function)
+   * /*
+   * exports.dailyOrderCreator = functions.pubsub.schedule('0 5 * * *').timeZone('Asia/Kolkata').onRun(async (context) => {
+   *   // iterate active subscriptions and create orders for today
+   * });
+   * */
+   ******************************************************************/
+
+  </script>
+</body>
+</html>
